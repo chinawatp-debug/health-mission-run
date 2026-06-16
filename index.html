@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Health Mission Run - AI พลศึกษา</title>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js" crossorigin="anonymous"></script>
+    
+    <style>
+        :root {
+            --primary: #4CAF50;
+            --bg-color: #e8f5e9;
+        }
+        body {
+            margin: 0; padding: 0; font-family: 'Kanit', sans-serif;
+            background: var(--bg-color); color: #333; overflow: hidden;
+        }
+        /* เมนูหลัก */
+        #main-menu, #end-screen {
+            position: absolute; top: 0; left: 0; width: 100vw; height: 100vh;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            background: radial-gradient(circle, #81C784 0%, #2E7D32 100%); color: white; z-index: 100;
+        }
+        h1 { font-size: 4rem; margin-bottom: 10px; text-shadow: 2px 2px 4px rgba(0,0,0,0.5); text-align: center; }
+        .btn {
+            background: #FF9800; color: white; border: none; padding: 15px 40px;
+            font-size: 1.5rem; border-radius: 30px; cursor: pointer; margin: 10px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.3); transition: transform 0.2s;
+        }
+        .btn:hover { transform: scale(1.05); background: #F57C00; }
+        
+        /* หน้าจอเกม */
+        #game-container { position: relative; width: 100vw; height: 100vh; display: none; background: #000; }
+        video { position: absolute; width: 100%; height: 100%; object-fit: cover; display: none; transform: scaleX(-1); }
+        canvas { position: absolute; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+        
+        /* UI เกม */
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 10; }
+        .top-bar { display: flex; justify-content: space-between; padding: 20px 40px; font-size: 2rem; font-weight: bold; color: white; text-shadow: 2px 2px 4px #000; }
+        #instruction {
+            position: absolute; top: 20%; left: 50%; transform: translateX(-50%);
+            background: rgba(255,255,255,0.9); color: #000; padding: 20px 50px;
+            border-radius: 20px; font-size: 3rem; font-weight: bold; text-align: center;
+            box-shadow: 0 10px 20px rgba(0,0,0,0.3); border: 5px solid #FF9800;
+        }
+        #effect-overlay {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            font-size: 8rem; font-weight: bold; display: none; text-shadow: 0 0 20px #fff;
+        }
+        
+        /* การตั้งค่าครู */
+        #teacher-settings {
+            background: white; color: black; padding: 20px; border-radius: 10px; margin-top: 20px; text-align: left; display: none;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="main-menu">
+        <h1>🏃‍♂️ Health Mission Run 🎯</h1>
+        <p style="font-size: 1.5rem; margin-bottom: 30px;">AI ตรวจจับการเคลื่อนไหว วิชาพลศึกษา</p>
+        <div>
+            <button class="btn" onclick="startGame('normal')">▶️ เริ่มเกม (โหมดปกติ)</button>
+            <button class="btn" style="background:#2196F3;" onclick="startGame('math')">🔢 โหมดคณิตศาสตร์</button>
+        </div>
+        <button class="btn" style="background:#9C27B0; font-size:1rem;" onclick="toggleTeacherMode()">⚙️ โหมดครูผู้สอน</button>
+        
+        <div id="teacher-settings">
+            <label>เวลาแข่งขัน (วินาที): <input type="number" id="set-time" value="60"></label><br><br>
+            <label>จำนวนกรวยจำลอง: 
+                <select id="set-cones">
+                    <option value="2">2 (ซ้าย-ขวา)</option>
+                    <option value="4" selected>4 (4 มุม)</option>
+                </select>
+            </label>
+        </div>
+    </div>
+
+    <div id="game-container">
+        <video id="video" autoplay playsinline></video>
+        <canvas id="canvas"></canvas>
+        <div id="ui-layer">
+            <div class="top-bar">
+                <div id="score-display">🏆 คะแนน: 0</div>
+                <div id="time-display">⏱️ เวลา: 60s</div>
+            </div>
+            <div id="instruction">รอสักครู่... AI กำลังโหลด</div>
+            <div id="effect-overlay">✅ ยอดเยี่ยม!</div>
+        </div>
+    </div>
+
+    <div id="end-screen" style="display: none;">
+        <h1>🏆 สรุปผลการวิ่ง</h1>
+        <h2 id="final-score" style="font-size: 3rem; color: #FFD700;">คะแนนรวม: 0</h2>
+        <p id="final-stats" style="font-size: 1.5rem;"></p>
+        <br>
+        <button class="btn" onclick="location.reload()">🔄 เล่นอีกครั้ง</button>
+    </div>
+
+    <script>
+        // กำหนดตัวแปรระบบเกม
+        let score = 0;
+        let timeLeft = 60;
+        let gameActive = false;
+        let currentMode = 'normal';
+        let touchCount = 0;
+        let gameTimer, countdownTimer;
+        
+        // ข้อมูลโซนกรวย (X, Y เป็นเปอร์เซ็นต์ของหน้าจอ)
+        let zones = [];
+        let currentTarget = null;
+        let cooldown = false; // ป้องกันการแตะรัวๆ
+
+        // UI Elements
+        const mainMenu = document.getElementById('main-menu');
+        const gameContainer = document.getElementById('game-container');
+        const endScreen = document.getElementById('end-screen');
+        const scoreDisplay = document.getElementById('score-display');
+        const timeDisplay = document.getElementById('time-display');
+        const instruction = document.getElementById('instruction');
+        const effectOverlay = document.getElementById('effect-overlay');
+        
+        const videoElement = document.getElementById('video');
+        const canvasElement = document.getElementById('canvas');
+        const canvasCtx = canvasElement.getContext('2d');
+
+        // ตั้งค่ากล้องและ Canvas
+        function resizeCanvas() {
+            canvasElement.width = window.innerWidth;
+            canvasElement.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        // เปิด/ปิด โหมดครู
+        function toggleTeacherMode() {
+            const el = document.getElementById('teacher-settings');
+            el.style.display = el.style.display === 'block' ? 'none' : 'block';
+        }
+
+        // สร้างกรวยจำลอง
+        function setupZones() {
+            const numCones = parseInt(document.getElementById('set-cones').value);
+            if(numCones === 2) {
+                zones = [
+                    { id: 'red', color: 'red', label: 'แดง', name: '🔴 กรวยสีแดง', x: 0.2, y: 0.5 },
+                    { id: 'blue', color: 'blue', label: 'น้ำเงิน', name: '🔵 กรวยสีน้ำเงิน', x: 0.8, y: 0.5 }
+                ];
+            } else {
+                zones = [
+                    { id: 'red', color: 'red', label: 'แดง', name: '🔴 กรวยสีแดง', x: 0.2, y: 0.3 },
+                    { id: 'blue', color: 'blue', label: 'น้ำเงิน', name: '🔵 กรวยสีน้ำเงิน', x: 0.8, y: 0.3 },
+                    { id: 'yellow', color: 'yellow', label: 'เหลือง', name: '🟡 กรวยสีเหลือง', x: 0.2, y: 0.8 },
+                    { id: 'green', color: 'green', label: 'เขียว', name: '🟢 กรวยสีเขียว', x: 0.8, y: 0.8 }
+                ];
+            }
+        }
+
+        // เริ่มเกม
+        async function startGame(mode) {
+            currentMode = mode;
+            timeLeft = parseInt(document.getElementById('set-time').value);
+            score = 0; touchCount = 0; cooldown = false;
+            
+            setupZones();
+            mainMenu.style.display = 'none';
+            gameContainer.style.display = 'block';
+            
+            // เรียกใช้ Camera
+            const camera = new Camera(videoElement, {
+                onFrame: async () => {
+                    if(gameActive) await pose.send({image: videoElement});
+                },
+                width: 640, height: 480
+            });
+            camera.start();
+            
+            instruction.innerText = "กำลังเชื่อมต่อ AI...";
+            
+            // รอให้ AI พร้อม แล้วค่อยเริ่มนับเวลา
+            setTimeout(() => {
+                gameActive = true;
+                nextTarget();
+                startTimer();
+            }, 3000);
+        }
+
+        // ระบบสุ่มโจทย์
+        function nextTarget() {
+            if(!gameActive) return;
+            const randomZone = zones[Math.floor(Math.random() * zones.length)];
+            currentTarget = randomZone;
+
+            if(currentMode === 'normal') {
+                instruction.innerText = `วิ่งไปแตะ\n${randomZone.name}`;
+                instruction.style.borderColor = randomZone.color;
+            } else if (currentMode === 'math') {
+                // โหมดคณิตศาสตร์ สร้างโจทย์มั่วๆ ให้ได้คำตอบตรงกับ Index 
+                const targetIndex = zones.indexOf(randomZone) + 1; // 1, 2, 3, 4
+                const a = Math.floor(Math.random() * 5);
+                const b = targetIndex - a; // อาจติดลบได้ สร้างโจทย์ง่ายๆ
+                
+                let problem = "";
+                if(b >= 0) problem = `${a} + ${b} = ?`;
+                else problem = `${a} - ${Math.abs(b)} = ?`;
+
+                instruction.innerText = `โจทย์: ${problem}\nวิ่งไปกรวยหมายเลข ${targetIndex} (${randomZone.label})`;
+            }
+        }
+
+        // ระบบจับเวลา
+        function startTimer() {
+            countdownTimer = setInterval(() => {
+                timeLeft--;
+                timeDisplay.innerText = `⏱️ เวลา: ${timeLeft}s`;
+                
+                // โหมด Bonus ทุกๆ 20 วิ
+                if(timeLeft % 20 === 0 && timeLeft > 0) {
+                    showEffect("🌟 BONUS ROUND! +20", "#FFD700");
+                    score += 20;
+                    updateScore();
+                }
+
+                if(timeLeft <= 0) {
+                    endGame();
+                }
+            }, 1000);
+        }
+
+        // จบเกม
+        function endGame() {
+            gameActive = false;
+            clearInterval(countdownTimer);
+            gameContainer.style.display = 'none';
+            endScreen.style.display = 'flex';
+            
+            document.getElementById('final-score').innerText = `คะแนนรวม: ${score}`;
+            const avgTime = touchCount > 0 ? (parseInt(document.getElementById('set-time').value) / touchCount).toFixed(2) : 0;
+            document.getElementById('final-stats').innerText = `แตะสำเร็จ: ${touchCount} ครั้ง | ความเร็วเฉลี่ย: ${avgTime} วิ/ครั้ง`;
+        }
+
+        function updateScore() {
+            scoreDisplay.innerText = `🏆 คะแนน: ${score}`;
+        }
+
+        function showEffect(text, color) {
+            effectOverlay.innerText = text;
+            effectOverlay.style.color = color;
+            effectOverlay.style.display = 'block';
+            // เล่นเสียง Beep สั้นๆ
+            const ctx = new (window.AudioContext || window.webkitAudioContext)();
+            const osc = ctx.createOscillator();
+            osc.frequency.value = text.includes('✅') ? 800 : 300;
+            osc.connect(ctx.destination);
+            osc.start(); osc.stop(ctx.currentTime + 0.1);
+
+            setTimeout(() => { effectOverlay.style.display = 'none'; }, 1000);
+        }
+
+        // ตั้งค่า AI MediaPipe Pose
+        const pose = new Pose({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/pose/${file}`;
+        }});
+        
+        pose.setOptions({
+            modelComplexity: 0, // ระดับ 0 เพื่อความเร็วสุดบน Web
+            smoothLandmarks: true,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+
+        pose.onResults(onResults);
+
+        // ประมวลผลภาพจาก AI
+        function onResults(results) {
+            if (!gameActive) return;
+
+            canvasCtx.save();
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            
+            // วาดวิดีโอลง Canvas
+            canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+
+            // วาดตำแหน่งกรวยบนหน้าจอ
+            zones.forEach((z, index) => {
+                const zx = z.x * canvasElement.width;
+                const zy = z.y * canvasElement.height;
+                
+                canvasCtx.beginPath();
+                canvasCtx.arc(zx, zy, 60, 0, 2 * Math.PI);
+                canvasCtx.fillStyle = z.color;
+                canvasCtx.globalAlpha = 0.5;
+                canvasCtx.fill();
+                
+                // ใส่ตัวเลขสำหรับโหมดคณิตศาสตร์
+                canvasCtx.globalAlpha = 1.0;
+                canvasCtx.fillStyle = (z.color === 'yellow' || z.color === 'white') ? 'black' : 'white';
+                canvasCtx.font = "30px Kanit";
+                canvasCtx.textAlign = "center";
+                canvasCtx.textBaseline = "middle";
+                if(currentMode === 'math') {
+                    canvasCtx.fillText((index + 1).toString(), zx, zy);
+                } else {
+                    canvasCtx.fillText("แตะที่นี่", zx, zy);
+                }
+            });
+
+            // เช็คการแตะ
+            if (results.poseLandmarks && currentTarget && !cooldown) {
+                // ใช้ตำแหน่ง ข้อมือซ้าย (15) ข้อมือขวา (16) นิ้วชี้ (19, 20)
+                const checkPoints = [15, 16, 19, 20]; 
+                let hit = false;
+
+                const targetX = currentTarget.x;
+                const targetY = currentTarget.y;
+
+                for(let i of checkPoints) {
+                    const lm = results.poseLandmarks[i];
+                    if(lm) {
+                        // คำนวณระยะห่างระหว่างมือกับกรวยเป้าหมาย
+                        const dist = Math.sqrt(Math.pow(lm.x - targetX, 2) + Math.pow(lm.y - targetY, 2));
+                        if(dist < 0.1) { // รัศมีการแตะ (ประมาณ 10% ของจอ)
+                            hit = true; break;
+                        }
+                    }
+                }
+
+                if(hit) {
+                    cooldown = true;
+                    score += 10;
+                    touchCount++;
+                    updateScore();
+                    showEffect("✅ ถูกต้อง! +10", "#4CAF50");
+                    
+                    // ให้เวลาหน่วง 1 วินาทีก่อนแสดงโจทย์ใหม่
+                    setTimeout(() => {
+                        cooldown = false;
+                        nextTarget();
+                    }, 1000);
+                }
+            }
+            canvasCtx.restore();
+        }
+    </script>
+</body>
+</html>
